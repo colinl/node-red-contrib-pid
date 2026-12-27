@@ -208,4 +208,25 @@ describe('PID node', function () {
       out.integral.should.be.approximately(reported, 0.001);
     });
   });
+
+  describe('a process value that is not a number', function () {
+
+    // disabled_op is 0.2 so that the fallback output can be told apart from
+    // the 0 or 1 that the control loop would give.
+    const badValues = [null, '', '   ', false, true, []];
+
+    badValues.forEach(function (value) {
+      it('gives disabled_op for ' + JSON.stringify(value), async function () {
+        const loop = await loadLoop({ disabled_op: 0.2 });
+        const out = await sample(loop, value);
+        out.payload.should.equal(0.2);
+      });
+    });
+
+    it('still accepts a numeric string', async function () {
+      const loop = await loadLoop();
+      const out = await sample(loop, '20');
+      out.payload.should.equal(0.5);
+    });
+  });
 });

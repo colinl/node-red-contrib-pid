@@ -107,8 +107,11 @@ module.exports = function(RED) {
       } else if (msg.topic == 'integral') {
         setIntegral(Number(msg.payload));
       } else {
-        // anything else is assumed to be a process value
-        node.pv = Number(msg.payload);   // this may give NaN which is handled in runControlLoop
+        // anything else is assumed to be a process value, which can be a number or a string which can be converted
+        const isNumericOrString = typeof msg.payload === 'number' ||
+          (typeof msg.payload === 'string' && msg.payload.trim() !== '');
+        node.pv = isNumericOrString ? Number(msg.payload) : NaN; // Number() will generate NaN if not a valid string
+        // NaN is handled in runControlLoop
         newMsg = runControlLoop();
       }
       // if there is a message to send then merge in properties from old message as they should be preserved
