@@ -164,6 +164,8 @@ module.exports = function(RED) {
             // too long since last sample so leave integral as is and set deriv to zero
             node.status({fill:"red",shape:"dot",text:"Too long since last sample"});
             node.derivative = 0
+            // also set the smoothed value to the latest value to prevent spike when data recovers
+            node.smoothed_value = node.pv
           } else {
             if (node.smooth_factor > 0) {
               // A derivative smoothing factor has been supplied
