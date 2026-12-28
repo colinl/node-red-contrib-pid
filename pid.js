@@ -162,7 +162,6 @@ module.exports = function(RED) {
           const delta_t = (time - node.last_sample_time)/1000;  // seconds
           if (delta_t <= 0 || delta_t > node.max_interval) {
             // too long since last sample so leave integral as is and set deriv to zero
-            node.status({fill:"red",shape:"dot",text:"Too long since last sample"});
             node.derivative = 0
             // also set the smoothed value to the latest value to prevent spike when data recovers
             node.smoothed_value = node.pv
