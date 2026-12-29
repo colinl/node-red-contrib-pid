@@ -35,83 +35,39 @@ module.exports = function(RED) {
         node.disabled_op = 0;
     }
     
+    // Parameters that can be set by msg.<name> or by msg.topic.  They are
+    // applied in this order, so integral is clamped using any new prop_band.
+    const PARAMETERS = ['setpoint', 'enable', 'prop_band', 't_integral', 't_derivative',
+      'smooth_factor', 'max_interval', 'disabled_op', 'integral_default', 'integral'];
+
     this.on('input', function(msg) {
       let newMsg = null;
       
       // Using msg.* to change specific PID property.
-      if (msg.hasOwnProperty('setpoint')) {
-        node.setpoint = Number(msg.setpoint);
-      }
-      if (msg.hasOwnProperty('enable')) {
-        node.enable = Number(msg.enable);
-      }
-      if (msg.hasOwnProperty('prop_band')) {
-        node.prop_band = Number(msg.prop_band);
-      }
-      if (msg.hasOwnProperty('t_integral')) {
-        node.t_integral = Number(msg.t_integral);
-      }
-      if (msg.hasOwnProperty('t_derivative')) {
-        node.t_derivative = Number(msg.t_derivative);
-      }
-      if (msg.hasOwnProperty('smooth_factor')) {
-        node.smooth_factor = Number(msg.smooth_factor);
-      }
-      if (msg.hasOwnProperty('max_interval')) {
-        node.max_interval = Number(msg.max_interval);
-      }
-      if (msg.hasOwnProperty('disabled_op')) {
-        node.disabled_op = Number(msg.disabled_op);
-        // sanitise disabled output as this is used when all else fails
-        if (isNaN(node.disabled_op)) {
-            node.disabled_op = 0;
+      for (const name of PARAMETERS) {
+        if (msg.hasOwnProperty(name)) {
+          setParameter(name, msg[name]);
         }
       }
-      if (msg.hasOwnProperty('integral_default')){
-        node.integral_default = Number(msg.integral_default);
-      }
-      if (msg.hasOwnProperty('integral')) {
-        setIntegral(Number(msg.integral));
-      }
-      if (msg.topic == 'setpoint') {
-        node.setpoint = Number(msg.payload);
-      } else if (msg.topic == 'enable') {
+      if (msg.topic === 'enable') {
         const wasEnabled = node.enable;
-        node.enable = Number(msg.payload);
+        setParameter('enable', msg.payload);
         // if now enabled just clear the status, can't do more until a pv sample is received
         if (node.enable  &&  !wasEnabled) {
           node.status({});
         } else if (wasEnabled && !node.enable) {
           // now disabled, force the power to the disabled value immediately
           newMsg = {payload: node.disabled_op};
-          node.status({fill:"yellow",shape:"dot",text:"Disabled"});
+          node.status({fill:'yellow',shape:'dot',text:'Disabled'});
         }
-      } else if (msg.topic == 'prop_band') {
-        node.prop_band = Number(msg.payload);
-      } else if (msg.topic == 't_integral') {
-        node.t_integral = Number(msg.payload);
-      } else if (msg.topic == 't_derivative') {
-        node.t_derivative = Number(msg.payload);
-      } else if (msg.topic == 'smooth_factor') {
-        node.smooth_factor = Number(msg.payload);
-      } else if (msg.topic == 'max_interval') {
-        node.max_interval = Number(msg.payload);
-      } else if (msg.topic == 'disabled_op') {
-        node.disabled_op = Number(msg.payload);
-        // sanitise disabled output as this is used when all else fails
-        if (isNaN(node.disabled_op)) {
-            node.disabled_op = 0;
-        }
-      } else if (msg.topic == 'integral_default') {
-        node.integral_default = Number(msg.payload);
-      } else if (msg.topic == 'integral') {
-        setIntegral(Number(msg.payload));
+      } else if (PARAMETERS.includes(msg.topic)) {
+        setParameter(msg.topic, msg.payload);
       } else {
-        // anything else is assumed to be a process value, which can be a number or a string which can be converted
-        const isNumericOrString = typeof msg.payload === 'number' ||
-          (typeof msg.payload === 'string' && msg.payload.trim() !== '');
-        node.pv = isNumericOrString ? Number(msg.payload) : NaN; // Number() will generate NaN if not a valid string
-        // NaN is handled in runControlLoop
+        // anything else is assumed to be a process value
+        node.pv = parseNumber(msg.payload);   // this may give NaN which is handled in runControlLoop
+        if (Number.isNaN(node.pv)) {
+          node.warn('Invalid process value passed in. Output set to disabled value');
+        }
         newMsg = runControlLoop();
       }
       // if there is a message to send then merge in properties from old message as they should be preserved
@@ -124,6 +80,48 @@ module.exports = function(RED) {
       }
       node.send(newMsg);
     });
+
+    // Returns the value as a finite number, or NaN if it is not a number or a
+    // string containing one.
+    function parseNumber(value) {
+      const isNumeric = typeof value === 'number' ||
+        (typeof value === 'string' && value.trim() !== '');
+      const number = isNumeric ? Number(value) : NaN;
+      return Number.isFinite(number) ? number : NaN;
+    }
+
+    // Returns 1 or 0, or NaN if the value is not a recognised boolean.
+    function parseBoolean(value) {
+      if ([true, 1, '1', 'true'].includes(value)) {
+        return 1;
+      }
+      if ([false, 0, '0', 'false'].includes(value)) {
+        return 0;
+      }
+      return NaN;
+    }
+
+    // Allowed ranges for parameters received in messages
+    const RANGES = {
+      prop_band: (value) => value >= 0,
+      t_integral: (value) => value >= 0,
+      t_derivative: (value) => value >= 0,
+      smooth_factor: (value) => value >= 0,
+      max_interval: (value) => value > 0,
+      disabled_op: (value) => value >= 0 && value <= 1
+    };
+
+    // Apply a parameter received in a message, ignoring it if it is invalid.
+    function setParameter(name, value) {
+      const parsed = name === 'enable' ? parseBoolean(value) : parseNumber(value);
+      if (Number.isNaN(parsed) || (RANGES.hasOwnProperty(name) && !RANGES[name](parsed))) {
+        node.warn(`Invalid ${name} value passed in. Value ignored`);
+      } else if (name === 'integral') {
+        setIntegral(parsed);
+      } else {
+        node[name] = parsed;
+      }
+    }
 
     // Set the integral term directly.  The value is in the same units as the
     // integral reported in the output message, so a value read from the output
