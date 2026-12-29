@@ -229,4 +229,140 @@ describe('PID node', function () {
       out.payload.should.equal(0.5);
     });
   });
+
+  describe('recovering from a tuning value that is not a number', function () {
+
+    // 6 and 60 are only known good values to send after the bad one.
+    const params = [
+      { topic: 't_integral', good: 600, running: true },
+      { topic: 't_derivative', good: 60, running: true },
+      // prop_band does its damage if it is bad when the loop initialises
+      { topic: 'prop_band', good: 6, running: false }
+    ];
+
+    params.forEach(function (param) {
+      it('resumes control after a bad ' + param.topic, async function () {
+        const loop = await loadLoop({ disabled_op: 0.2, smooth_factor: 3 });
+        if (param.running) {
+          await sample(loop, 20);
+          advance(15);
+        }
+        await setParam(loop, param.topic, 'not a number');
+        await sample(loop, 20);
+        await setParam(loop, param.topic, param.good);
+        advance(15);
+        const out = await sample(loop, 20);
+        out.payload.should.be.approximately(0.5, 0.001);
+      });
+    });
+  });
+
+  describe('checking values passed in messages', function () {
+
+    const numeric = ['setpoint', 'prop_band', 't_integral', 't_derivative', 'smooth_factor',
+      'max_interval', 'disabled_op', 'integral_default', 'integral'];
+    const badNumbers = ['abc', '', '  ', null, undefined, true, false, [], {}, NaN, Infinity];
+    const badBooleans = ['abc', '', 'on', 'TRUE', null, undefined, 2, -1, [], {}, NaN];
+
+    // A loop that has taken one sample, with its warnings recorded.
+    async function runningLoop() {
+      const loop = await loadLoop();
+      loop.warnings = [];
+      loop.pid.warn = function (text) { loop.warnings.push(text); };
+      await sample(loop, 20);
+      advance(15);
+      return loop;
+    }
+
+    // Send a parameter either as msg.topic or as msg.<name>.
+    async function send(loop, form, name, value) {
+      if (form === 'topic') {
+        await setParam(loop, name, value);
+      } else {
+        await sample(loop, 20, { [name]: value });
+      }
+    }
+
+    ['topic', 'property'].forEach(function (form) {
+      numeric.concat('enable').forEach(function (name) {
+        it('ignores and warns about a bad ' + name + ' sent as a ' + form, async function () {
+          const bad = name === 'enable' ? badBooleans : badNumbers;
+          for (const value of bad) {
+            const loop = await runningLoop();
+            const before = loop.pid[name];
+            await send(loop, form, name, value);
+            Object.is(loop.pid[name], before).should.be.true(String(value));
+            loop.warnings.should.eql(['Invalid ' + name + ' value passed in. Value ignored']);
+            await helper.unload();
+          }
+        });
+      });
+
+      numeric.forEach(function (name) {
+        it('accepts a number or numeric string for ' + name + ' sent as a ' + form, async function () {
+          const good = name === 'disabled_op' ? 1 : 2;
+          for (const value of [good, String(good)]) {
+            const loop = await runningLoop();
+            await send(loop, form, name, value);
+            loop.pid[name].should.equal(good);
+            loop.warnings.should.be.empty();
+            await helper.unload();
+          }
+        });
+      });
+
+      it('accepts every boolean form of enable sent as a ' + form, async function () {
+        const cases = [[1, 1], [true, 1], ['1', 1], ['true', 1], [0, 0], [false, 0], ['0', 0], ['false', 0]];
+        for (const [value, expected] of cases) {
+          const loop = await runningLoop();
+          // start from the opposite state so that a change can be seen
+          loop.pid.enable = 1 - expected;
+          if (form === 'topic') {
+            // disabling by topic sends a message, enabling does not
+            loop.pid.receive({ topic: 'enable', payload: value });
+            await new Promise(setImmediate);
+          } else {
+            await sample(loop, 20, { enable: value });
+          }
+          loop.pid.enable.should.equal(expected, String(value));
+          loop.warnings.should.be.empty();
+          await helper.unload();
+        }
+      });
+    });
+
+    const ranges = {
+      prop_band: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
+      t_integral: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
+      t_derivative: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
+      smooth_factor: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
+      max_interval: { valid: [0.1, 100], invalid: [0, -0.1, -5] },
+      disabled_op: { valid: [0, 0.5, 1], invalid: [-0.1, 1.1, 50] }
+    };
+
+    ['topic', 'property'].forEach(function (form) {
+      Object.entries(ranges).forEach(function ([name, range]) {
+        it('checks the range of ' + name + ' sent as a ' + form, async function () {
+          for (const value of range.valid.concat(range.invalid)) {
+            const valid = range.valid.includes(value);
+            // send as a number and as a string
+            for (const sent of [value, String(value)]) {
+              const loop = await runningLoop();
+              const before = loop.pid[name];
+              await send(loop, form, name, sent);
+              loop.pid[name].should.equal(valid ? value : before, String(sent));
+              loop.warnings.should.eql(valid ? [] : ['Invalid ' + name + ' value passed in. Value ignored']);
+              await helper.unload();
+            }
+          }
+        });
+      });
+    });
+
+    it('warns about a bad process value', async function () {
+      const loop = await runningLoop();
+      await sample(loop, 'abc');
+      loop.warnings.should.eql(['Invalid process value passed in. Output set to disabled value']);
+    });
+  });
 });
