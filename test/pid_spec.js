@@ -28,13 +28,13 @@ function advance(seconds) {
 
 const defaults = {
   setpoint: 20,
-  enable: 1,
+  auto: 1,
   pb: '6',
   ti: '5000',
   td: '0',
   smooth_factor: '2',
   max_interval: '600',
-  disabled_op: 0,
+  manual_op: 0,
   integral_default: '0.5'
 };
 
@@ -211,13 +211,13 @@ describe('PID node', function () {
 
   describe('a process value that is not a number', function () {
 
-    // disabled_op is 0.2 so that the fallback output can be told apart from
+    // manual_op is 0.2 so that the fallback output can be told apart from
     // the 0 or 1 that the control loop would give.
     const badValues = [null, '', '   ', false, true, []];
 
     badValues.forEach(function (value) {
-      it('gives disabled_op for ' + JSON.stringify(value), async function () {
-        const loop = await loadLoop({ disabled_op: 0.2 });
+      it('gives manual_op for ' + JSON.stringify(value), async function () {
+        const loop = await loadLoop({ manual_op: 0.2 });
         const out = await sample(loop, value);
         out.payload.should.equal(0.2);
       });
@@ -242,7 +242,7 @@ describe('PID node', function () {
 
     params.forEach(function (param) {
       it('resumes control after a bad ' + param.topic, async function () {
-        const loop = await loadLoop({ disabled_op: 0.2, smooth_factor: 3 });
+        const loop = await loadLoop({ manual_op: 0.2, smooth_factor: 3 });
         if (param.running) {
           await sample(loop, 20);
           advance(15);
@@ -260,7 +260,7 @@ describe('PID node', function () {
   describe('checking values passed in messages', function () {
 
     const numeric = ['setpoint', 'prop_band', 't_integral', 't_derivative', 'smooth_factor',
-      'max_interval', 'disabled_op', 'integral_default', 'integral'];
+      'max_interval', 'manual_op', 'disabled_op', 'integral_default', 'integral'];
     const badNumbers = ['abc', '', '  ', null, undefined, true, false, [], {}, NaN, Infinity];
     const badBooleans = ['abc', '', 'on', 'TRUE', null, undefined, 2, -1, [], {}, NaN];
 
@@ -284,14 +284,16 @@ describe('PID node', function () {
     }
 
     ['topic', 'property'].forEach(function (form) {
-      numeric.concat('enable').forEach(function (name) {
+      numeric.concat('auto', 'enable').forEach(function (name) {
         it('ignores and warns about a bad ' + name + ' sent as a ' + form, async function () {
-          const bad = name === 'enable' ? badBooleans : badNumbers;
+          const isMode = name === 'auto' || name === 'enable';
+          const bad = isMode ? badBooleans : badNumbers;
           for (const value of bad) {
             const loop = await runningLoop();
-            const before = loop.pid[name];
+            const property = isMode ? 'auto' : name === 'disabled_op' ? 'manual_op' : name;
+            const before = loop.pid[property];
             await send(loop, form, name, value);
-            Object.is(loop.pid[name], before).should.be.true(String(value));
+            Object.is(loop.pid[property], before).should.be.true(String(value));
             loop.warnings.should.eql(['Invalid ' + name + ' value passed in. Value ignored']);
             await helper.unload();
           }
@@ -300,34 +302,37 @@ describe('PID node', function () {
 
       numeric.forEach(function (name) {
         it('accepts a number or numeric string for ' + name + ' sent as a ' + form, async function () {
-          const good = name === 'disabled_op' ? 1 : 2;
+          const property = name === 'disabled_op' ? 'manual_op' : name;
+          const good = property === 'manual_op' ? 1 : 2;
           for (const value of [good, String(good)]) {
             const loop = await runningLoop();
             await send(loop, form, name, value);
-            loop.pid[name].should.equal(good);
+            loop.pid[property].should.equal(good);
             loop.warnings.should.be.empty();
             await helper.unload();
           }
         });
       });
 
-      it('accepts every boolean form of enable sent as a ' + form, async function () {
+      ['auto', 'enable'].forEach(function (name) {
+      it('accepts every boolean form of ' + name + ' sent as a ' + form, async function () {
         const cases = [[1, 1], [true, 1], ['1', 1], ['true', 1], [0, 0], [false, 0], ['0', 0], ['false', 0]];
         for (const [value, expected] of cases) {
           const loop = await runningLoop();
           // start from the opposite state so that a change can be seen
-          loop.pid.enable = 1 - expected;
+          loop.pid.auto = 1 - expected;
           if (form === 'topic') {
             // disabling by topic sends a message, enabling does not
-            loop.pid.receive({ topic: 'enable', payload: value });
+            loop.pid.receive({ topic: name, payload: value });
             await new Promise(setImmediate);
           } else {
-            await sample(loop, 20, { enable: value });
+            await sample(loop, 20, { [name]: value });
           }
-          loop.pid.enable.should.equal(expected, String(value));
+          loop.pid.auto.should.equal(expected, String(value));
           loop.warnings.should.be.empty();
           await helper.unload();
         }
+      });
       });
     });
 
@@ -337,6 +342,7 @@ describe('PID node', function () {
       t_derivative: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
       smooth_factor: { valid: [0, 0.1, 100], invalid: [-0.1, -5] },
       max_interval: { valid: [0.1, 100], invalid: [0, -0.1, -5] },
+      manual_op: { valid: [0, 0.5, 1], invalid: [-0.1, 1.1, 50] },
       disabled_op: { valid: [0, 0.5, 1], invalid: [-0.1, 1.1, 50] }
     };
 
@@ -348,9 +354,10 @@ describe('PID node', function () {
             // send as a number and as a string
             for (const sent of [value, String(value)]) {
               const loop = await runningLoop();
-              const before = loop.pid[name];
+              const property = name === 'disabled_op' ? 'manual_op' : name;
+              const before = loop.pid[property];
               await send(loop, form, name, sent);
-              loop.pid[name].should.equal(valid ? value : before, String(sent));
+              loop.pid[property].should.equal(valid ? value : before, String(sent));
               loop.warnings.should.eql(valid ? [] : ['Invalid ' + name + ' value passed in. Value ignored']);
               await helper.unload();
             }
@@ -362,7 +369,42 @@ describe('PID node', function () {
     it('warns about a bad process value', async function () {
       const loop = await runningLoop();
       await sample(loop, 'abc');
-      loop.warnings.should.eql(['Invalid process value passed in. Output set to disabled value']);
+      loop.warnings.should.eql(['Invalid process value passed in. Output set to manual value']);
+    });
+  });
+
+  describe('auto and legacy enable configuration', function () {
+
+    const cases = [
+      { title: 'auto', config: { auto: 0 }, expected: 0 },
+      { title: 'legacy enable', config: { auto: undefined, enable: 0 }, expected: 0 },
+      { title: 'auto in preference to enable', config: { auto: 1, enable: 0 }, expected: 1 }
+    ];
+
+    cases.forEach(function (test) {
+      it('uses ' + test.title, async function () {
+        const loop = await loadLoop(test.config);
+        loop.pid.auto.should.equal(test.expected);
+      });
+    });
+
+    it('gives msg.auto precedence over msg.enable', async function () {
+      const loop = await loadLoop();
+      await sample(loop, 20, { auto: 0, enable: 1 });
+      loop.pid.auto.should.equal(0);
+    });
+  });
+
+  describe('legacy disabled_op configuration', function () {
+
+    it('uses disabled_op when manual_op is not set', async function () {
+      const loop = await loadLoop({ manual_op: undefined, disabled_op: 0.3 });
+      loop.pid.manual_op.should.equal(0.3);
+    });
+
+    it('uses manual_op in preference to disabled_op', async function () {
+      const loop = await loadLoop({ manual_op: 0.4, disabled_op: 0.3 });
+      loop.pid.manual_op.should.equal(0.4);
     });
   });
 });

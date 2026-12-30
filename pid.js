@@ -21,7 +21,8 @@ module.exports = function(RED) {
     RED.nodes.createNode(this,config);
     let node = this;
     node.setpoint = Number(config.setpoint);
-    node.enable = Number(config.enable);
+    // flows saved by earlier versions have config.enable rather than config.auto
+    node.auto = Number(config.auto !== undefined ? config.auto : config.enable);
     node.prop_band = Number(config.pb);
     node.t_integral = Number(config.ti);
     node.t_derivative = Number(config.td);
@@ -29,16 +30,17 @@ module.exports = function(RED) {
     node.integral_preset = false;   // set true when the integral is provided in a message
     node.smooth_factor = Number(config.smooth_factor);
     node.max_interval = Number(config.max_interval);
-    node.disabled_op = Number(config.disabled_op);
-    // sanitise disabled output as this is used when all else fails
-    if (isNaN(node.disabled_op)) {
-        node.disabled_op = 0;
+    // config.disabled_op is the legacy name
+    node.manual_op = Number(config.manual_op !== undefined ? config.manual_op : config.disabled_op);
+    // sanitise manual output as this is used when all else fails
+    if (isNaN(node.manual_op)) {
+        node.manual_op = 0;
     }
     
     // Parameters that can be set by msg.<name> or by msg.topic.  They are
     // applied in this order, so integral is clamped using any new prop_band.
-    const PARAMETERS = ['setpoint', 'enable', 'prop_band', 't_integral', 't_derivative',
-      'smooth_factor', 'max_interval', 'disabled_op', 'integral_default', 'integral'];
+    const PARAMETERS = ['setpoint', 'enable', 'auto', 'prop_band', 't_integral', 't_derivative',
+      'smooth_factor', 'max_interval', 'disabled_op', 'manual_op', 'integral_default', 'integral'];
 
     this.on('input', function(msg) {
       let newMsg = null;
@@ -49,16 +51,17 @@ module.exports = function(RED) {
           setParameter(name, msg[name]);
         }
       }
-      if (msg.topic === 'enable') {
-        const wasEnabled = node.enable;
-        setParameter('enable', msg.payload);
-        // if now enabled just clear the status, can't do more until a pv sample is received
-        if (node.enable  &&  !wasEnabled) {
+      // 'enable' is the legacy name for 'auto'
+      if (msg.topic === 'auto' || msg.topic === 'enable') {
+        const wasAuto = node.auto;
+        setParameter(msg.topic, msg.payload);
+        // if now in auto just clear the status, can't do more until a pv sample is received
+        if (node.auto && !wasAuto) {
           node.status({});
-        } else if (wasEnabled && !node.enable) {
-          // now disabled, force the power to the disabled value immediately
-          newMsg = {payload: node.disabled_op};
-          node.status({fill:'yellow',shape:'dot',text:'Disabled'});
+        } else if (wasAuto && !node.auto) {
+          // now in manual, force the power to the manual value immediately
+          newMsg = {payload: node.manual_op};
+          node.status({fill:'yellow',shape:'dot',text:'Manual'});
         }
       } else if (PARAMETERS.includes(msg.topic)) {
         setParameter(msg.topic, msg.payload);
@@ -66,7 +69,7 @@ module.exports = function(RED) {
         // anything else is assumed to be a process value
         node.pv = parseNumber(msg.payload);   // this may give NaN which is handled in runControlLoop
         if (Number.isNaN(node.pv)) {
-          node.warn('Invalid process value passed in. Output set to disabled value');
+          node.warn('Invalid process value passed in. Output set to manual value');
         }
         newMsg = runControlLoop();
       }
@@ -108,18 +111,22 @@ module.exports = function(RED) {
       t_derivative: (value) => value >= 0,
       smooth_factor: (value) => value >= 0,
       max_interval: (value) => value > 0,
+      manual_op: (value) => value >= 0 && value <= 1,
       disabled_op: (value) => value >= 0 && value <= 1
     };
 
     // Apply a parameter received in a message, ignoring it if it is invalid.
     function setParameter(name, value) {
-      const parsed = name === 'enable' ? parseBoolean(value) : parseNumber(value);
+      const isMode = name === 'auto' || name === 'enable';
+      const parsed = isMode ? parseBoolean(value) : parseNumber(value);
       if (Number.isNaN(parsed) || (RANGES.hasOwnProperty(name) && !RANGES[name](parsed))) {
         node.warn(`Invalid ${name} value passed in. Value ignored`);
       } else if (name === 'integral') {
         setIntegral(parsed);
+      } else if (name === 'disabled_op') {
+        node.manual_op = parsed;
       } else {
-        node[name] = parsed;
+        node[isMode ? 'auto' : name] = parsed;
       }
     }
 
@@ -143,15 +150,15 @@ module.exports = function(RED) {
     }
 
     function runControlLoop() {
-      //node.log("pv, setpoint, prop_band, t_integral, t_derivative, integral_default, smooth_factor, max_interval, enable, disabled_op");
-      //node.log(node.pv + " " + node.setpoint + " " + node.prop_band + " " + node.t_integral + " " + node.t_derivative + " " + node.integral_default + " " + node.smooth_factor + " " + node.max_interval + " " + node.enable + " " + node.disabled_op);
+      //node.log("pv, setpoint, prop_band, t_integral, t_derivative, integral_default, smooth_factor, max_interval, auto, manual_op");
+      //node.log(node.pv + " " + node.setpoint + " " + node.prop_band + " " + node.t_integral + " " + node.t_derivative + " " + node.integral_default + " " + node.smooth_factor + " " + node.max_interval + " " + node.auto + " " + node.manual_op);
       let ans;
       let power
       let proportional
       node.status({});
       // check we have a good pv value
       if (!isNaN(node.pv) && isFinite(node.pv)) {
-        // even if we are disabled (enable == 0 or false) then run through the calcs to keep the derivative up to date
+        // even if we are in manual (auto == 0 or false) then run through the calcs to keep the derivative up to date
         // but lock the integral and set power to appropriate value at the end
         const time = Date.now();
         let integral_locked = false;
@@ -181,10 +188,10 @@ module.exports = function(RED) {
             
             // lock the integral if abs(previous integral + error) > prop_band/2
             // as this means that P + I is outside the linear region so power will be 0 or full
-            // also lock if control is disabled
+            // also lock if in manual
             const error = node.pv - node.setpoint;
             const pbo2 = node.prop_band/2.0;
-            if ((Math.abs(error + node.integral) < pbo2)  && node.enable) {
+            if ((Math.abs(error + node.integral) < pbo2)  && node.auto) {
               integral_locked = false;
               if (node.t_integral <= 0) {
                 // t_integral is zero (or silly), set integral to one end or the other
@@ -231,10 +238,10 @@ module.exports = function(RED) {
         } else {
           power = -1.0/node.prop_band * (proportional + node.integral + node.derivative) + 0.5;
         }
-        // set power to disabled value if the loop is not enabled
-        if (!node.enable) {
-          power = node.disabled_op;
-          node.status({fill:"yellow",shape:"dot",text:"Disabled"});
+        // set power to manual value if the loop is not in auto
+        if (!node.auto) {
+          power = node.manual_op;
+          node.status({fill:"yellow",shape:"dot",text:"Manual"});
         } else if (integral_locked) {
           node.status({fill:"green",shape:"dot",text:"Integral Locked"});
         } else {
@@ -242,14 +249,14 @@ module.exports = function(RED) {
         }
         node.last_sample_time = time;
       } else {
-        // pv is not a good number so set power to disabled value
-        power = node.disabled_op;
+        // pv is not a good number so set power to manual value
+        power = node.manual_op;
         node.status({fill:"red",shape:"dot",text:"Bad PV"});
       }
       // if NaN vaues have been entered for params or something drastic has gone wrong
-      // then set power to disabled value
+      // then set power to manual value
       if (isNaN(power)) {
-        power = node.disabled_op;
+        power = node.manual_op;
       }
       if (power < 0.0) {
         power = 0.0;
@@ -264,6 +271,3 @@ module.exports = function(RED) {
   }
   RED.nodes.registerType("PID",PID);
 }
-
-  
-

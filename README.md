@@ -50,16 +50,16 @@ Configuration
 
   * **Derivative smoothing factor** - In situations where the process sensor has limited resolution (such as the DS18B20), the use of deriviative can be problematic as when the process is changing only slowly the steps in the value cause spikes in the derivative. To reduce the effect of these this parameter can be set to apply a filter to the derivative term.  I have found that with the DS18B20 that a value of 3 here can be beneficial, providing effectively a low pass filter on the derivative at 1/3 of the derivative time. This feature may also be useful if the process value is particularly noisy. The smaller the value the greater the filtering effect but the more it will reduce the effectiveness of the derivative. A value of zero disables this feature. It may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `smooth_factor` and **msg.payload** set to the required value.
 
-  * **Enable state** - This is can be used to enable or disable the control (1=enable, 0=disable). When disabled the output is set the value defined in the parameter below. Enable/disable may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `enable` and **msg.payload** set to 1/0 or true/false.
+  * **Mode (auto/manual)** - This selects automatic or manual operation (1=auto, 0=manual). In manual the output is set to the value defined in the parameter below. The mode may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `auto` and **msg.payload** set to 1/0 or true/false, or by passing the value in **msg.auto**. For existing flows `enable` and **msg.enable** are still accepted.
 
-  * **Output power when disabled** - This is the value the output is set to when the loop is disabled. It may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `disabled_op` and **msg.payload** set to the required floating point value between 0 and 1.
+  * **Output power in manual** - This is the value the output is set to when the loop is in manual. It may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `manual_op` and **msg.payload** set to the required floating point value between 0 and 1, or by passing the value in **msg.manual_op**. For existing flows `disabled_op` and **msg.disabled_op** are still accepted.
 
 Status
 ------
 
 The status text will normally be empty. In unusual conditions it will show the following values.
 
-  * **Disabled** - Control is currently disabled.
+  * **Manual** - The loop is currently in manual.
   
   * **Integral Locked** - The process is far from the setpoint and the integral term has been locked to prevent integral windup.
   
@@ -102,4 +102,3 @@ nodejs 18.5 or later.
 
 
 [Node-RED]:  http://nodered.org/
-
