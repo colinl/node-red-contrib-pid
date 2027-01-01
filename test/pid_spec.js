@@ -497,3 +497,43 @@ describe('PID node', function () {
     });
   });
 });
+
+describe('PID node editor validation', function () {
+
+  // Evaluate the editor script in pid.html to get the node definition
+  const html = require('fs').readFileSync(require('path').join(__dirname, '../pid.html'), 'utf8');
+  const script = html.match(/<script type="text\/javascript">([\s\S]*?)<\/script>/)[1];
+  let defaults;
+  new Function('RED', script)({ nodes: { registerType: (name, definition) => { defaults = definition.defaults; } } });
+
+  const blank = ['', '  ', 'abc', undefined, null, 'Infinity'];
+  const fields = {
+    setpoint: { valid: [-10, 0, '21.5'], invalid: [] },
+    pb: { valid: [0, '2.5'], invalid: [-1] },
+    ti: { valid: [0, '100'], invalid: [-1] },
+    td: { valid: [0, '10'], invalid: [-1] },
+    smooth_factor: { valid: [0, '3'], invalid: [-1] },
+    integral_default: { valid: [0, '0.5', 1], invalid: [-0.1, 1.1] },
+    manual_op: { valid: [0, '0.5', 1], invalid: [-0.1, 1.1] },
+    max_interval: { valid: [0.1, '600'], invalid: [0, -1] },
+    auto: { valid: [0, 1, '0', '1'], invalid: [-1, 0.5, 2, '5'] }
+  };
+
+  Object.entries(fields).forEach(function ([name, field]) {
+    it('validates ' + name, function () {
+      field.valid.forEach((value) => defaults[name].validate.call({}, value).should.be.true(String(value)));
+      field.invalid.concat(blank).forEach((value) => defaults[name].validate.call({}, value).should.be.false(String(value)));
+    });
+  });
+
+  it('accepts the legacy names in flows saved by earlier versions', function () {
+    defaults.auto.validate.call({ enable: 0 }, undefined).should.be.true();
+    defaults.manual_op.validate.call({ disabled_op: '0.3' }, undefined).should.be.true();
+    defaults.manual_op.validate.call({ disabled_op: 2 }, undefined).should.be.false();
+  });
+
+  it('accepts the default values', function () {
+    Object.values(defaults).filter((d) => d.validate)
+      .forEach((d) => d.validate.call({}, d.value).should.be.true(String(d.value)));
+  });
+});

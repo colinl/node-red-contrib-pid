@@ -15,25 +15,35 @@
 -->
 
 <script type="text/javascript">
+(function () {
+    // Returns a validator for a required numeric field which must satisfy inRange.
+    // legacyName is the property to check if the node was saved by an earlier version.
+    function numberField(inRange = () => true, legacyName) {
+        return function (v) {
+            const value = v === undefined && legacyName ? this[legacyName] : v;
+            const isNumeric = typeof value === 'number' ||
+                (typeof value === 'string' && value.trim() !== '');
+            return isNumeric && Number.isFinite(Number(value)) && inRange(Number(value));
+        };
+    }
+
     RED.nodes.registerType('PID',{
         category: 'function',
         color: '#a6bbcf',
         defaults: {
             name: {value:""},
-            setpoint: {value: 21.0},
-            pb: {value: 1, required: true},
-            ti: {value: 9999, required: true},
-            td: {value: 0, required: true},
-            integral_default: {value: 0.5},
-            smooth_factor: {value: 3, required: true},
-            max_interval: {value: 600, required: true},   // seconds
-            auto: {value: 1, validate: function(v) {
-                // flows saved by earlier versions have enable rather than auto
-                const mode = v !== undefined ? v : this.enable;
-                return mode !== undefined && mode !== '';
-            }},
+            setpoint: {value: 21.0, validate: numberField()},
+            pb: {value: 1, validate: numberField((n) => n >= 0)},
+            ti: {value: 9999, validate: numberField((n) => n >= 0)},
+            td: {value: 0, validate: numberField((n) => n >= 0)},
+            integral_default: {value: 0.5, validate: numberField((n) => n >= 0 && n <= 1)},
+            smooth_factor: {value: 3, validate: numberField((n) => n >= 0)},
+            max_interval: {value: 600, validate: numberField((n) => n > 0)},   // seconds
+            // flows saved by earlier versions have enable rather than auto
+            auto: {value: 1, validate: numberField((n) => n === 0 || n === 1, 'enable')},
             enable: {value: undefined},   // legacy name for auto
-            manual_op: {value: 0},
+            // and disabled_op rather than manual_op
+            manual_op: {value: 0, validate: numberField((n) => n >= 0 && n <= 1, 'disabled_op')},
             disabled_op: {value: undefined},  // legacy name for manual_op
             bumpless: {value: false}
         },
@@ -56,6 +66,7 @@
             return this.name||"PID";
         }
     });
+})();
 </script>
 
 <script type="text/x-red" data-template-name="PID">
