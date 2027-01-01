@@ -54,6 +54,8 @@ Configuration
 
   * **Output power in manual** - This is the value the output is set to when the loop is in manual. It may be setup either in the configuration of the node or by passing the node a message with **msg.topic** set to `manual_op` and **msg.payload** set to the required floating point value between 0 and 1, or by passing the value in **msg.manual_op**. For existing flows `disabled_op` and **msg.disabled_op** are still accepted.
 
+  * **Bumpless Transfer** - Selects bumpless auto/manual transfer.  The default is not selected. When bumpless is selected, changing from auto to manual holds the output at its current value, ignoring the configured output power in manual. A `manual_op` value passed in a message with or after the change still sets the output. Changing from manual to auto with bumpless selected attempts to keep the output as it currently is, though if the process value is too far from the setpoint then this may not be possible.
+
 Status
 ------
 

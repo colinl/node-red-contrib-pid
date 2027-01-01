@@ -37,6 +37,12 @@ module.exports = function(RED) {
         node.manual_op = 0;
     }
     
+    // bumpless auto/manual transfer, not present in flows saved by earlier versions
+    node.bumpless = Boolean(config.bumpless);
+    node.manual_hold = undefined;     // output held in manual following a bumpless transfer
+    node.transfer_pending = false;    // integral to be adjusted following a change to auto
+    node.last_output = undefined;     // the last power value sent
+
     // Parameters that can be set by msg.<name> or by msg.topic.  They are
     // applied in this order, so integral is clamped using any new prop_band.
     const PARAMETERS = ['setpoint', 'enable', 'auto', 'prop_band', 't_integral', 't_derivative',
@@ -44,34 +50,40 @@ module.exports = function(RED) {
 
     this.on('input', function(msg) {
       let newMsg = null;
-      
+      const wasAuto = Boolean(node.auto);
+      // set by setParameter() if this message supplies these values
+      node.received_manual_op = false;
+      node.received_integral = false;
+
       // Using msg.* to change specific PID property.
       for (const name of PARAMETERS) {
         if (msg.hasOwnProperty(name)) {
           setParameter(name, msg[name]);
         }
       }
-      // 'enable' is the legacy name for 'auto'
-      if (msg.topic === 'auto' || msg.topic === 'enable') {
-        const wasAuto = node.auto;
+      const isParameter = PARAMETERS.includes(msg.topic);
+      if (isParameter) {
         setParameter(msg.topic, msg.payload);
-        // if now in auto just clear the status, can't do more until a pv sample is received
-        if (node.auto && !wasAuto) {
-          node.status({});
-        } else if (wasAuto && !node.auto) {
-          // now in manual, force the power to the manual value immediately
-          newMsg = {payload: node.manual_op};
-          node.status({fill:'yellow',shape:'dot',text:'Manual'});
-        }
-      } else if (PARAMETERS.includes(msg.topic)) {
-        setParameter(msg.topic, msg.payload);
-      } else {
+      }
+      handleTransfer(wasAuto);
+
+      if (!isParameter) {
         // anything else is assumed to be a process value
         node.pv = parseNumber(msg.payload);   // this may give NaN which is handled in runControlLoop
         if (Number.isNaN(node.pv)) {
           node.warn('Invalid process value passed in. Output set to manual value');
         }
         newMsg = runControlLoop();
+      } else if (msg.topic === 'auto' || msg.topic === 'enable') {   // 'enable' is the legacy name
+        // if now in auto just clear the status, can't do more until a pv sample is received
+        if (node.auto && !wasAuto) {
+          node.status({});
+        } else if (wasAuto && !node.auto) {
+          // now in manual, force the power to the manual value immediately
+          node.last_output = manualOutput();
+          newMsg = {payload: node.last_output};
+          node.status({fill:'yellow',shape:'dot',text:'Manual'});
+        }
       }
       // if there is a message to send then merge in properties from old message as they should be preserved
       if (newMsg) {
@@ -83,6 +95,28 @@ module.exports = function(RED) {
       }
       node.send(newMsg);
     });
+
+    // The output to use when in manual, or when a power value cannot be calculated
+    function manualOutput() {
+      return node.manual_hold !== undefined ? node.manual_hold : node.manual_op;
+    }
+
+    // Implement bumpless auto/manual transfer, if it is selected
+    function handleTransfer(wasAuto) {
+      const isAuto = Boolean(node.auto);
+      if (node.bumpless && wasAuto !== isAuto) {
+        // if in manual hold the current output, the integral is adjusted on return to auto
+        node.manual_hold = isAuto ? undefined : node.last_output;
+        node.transfer_pending = isAuto;
+      }
+      // values explicitly supplied take precedence over the transfer
+      if (node.received_manual_op) {
+        node.manual_hold = undefined;
+      }
+      if (node.received_integral || !isAuto) {
+        node.transfer_pending = false;
+      }
+    }
 
     // Returns the value as a finite number, or NaN if it is not a number or a
     // string containing one.
@@ -123,8 +157,10 @@ module.exports = function(RED) {
         node.warn(`Invalid ${name} value passed in. Value ignored`);
       } else if (name === 'integral') {
         setIntegral(parsed);
-      } else if (name === 'disabled_op') {
+        node.received_integral = true;
+      } else if (name === 'manual_op' || name === 'disabled_op') {
         node.manual_op = parsed;
+        node.received_manual_op = true;
       } else {
         node[isMode ? 'auto' : name] = parsed;
       }
@@ -225,6 +261,16 @@ module.exports = function(RED) {
         }
         
         proportional = node.pv - node.setpoint;
+        if (node.transfer_pending) {
+          // just changed to auto, set the integral so that the output does not change,
+          // as far as the +- 0.5 prop band limit on the integral allows
+          if (node.last_output !== undefined && node.prop_band > 0) {
+            const pbo2 = node.prop_band/2.0;
+            const integral = (0.5 - node.last_output)*node.prop_band - proportional - node.derivative;
+            node.integral = Math.min(Math.max(integral, -pbo2), pbo2);
+          }
+          node.transfer_pending = false;
+        }
         if (node.prop_band == 0) {
           // prop band is zero so drop back to on/off control with zero hysteresis
           if (proportional > 0) {
@@ -240,7 +286,7 @@ module.exports = function(RED) {
         }
         // set power to manual value if the loop is not in auto
         if (!node.auto) {
-          power = node.manual_op;
+          power = manualOutput();
           node.status({fill:"yellow",shape:"dot",text:"Manual"});
         } else if (integral_locked) {
           node.status({fill:"green",shape:"dot",text:"Integral Locked"});
@@ -250,13 +296,13 @@ module.exports = function(RED) {
         node.last_sample_time = time;
       } else {
         // pv is not a good number so set power to manual value
-        power = node.manual_op;
+        power = manualOutput();
         node.status({fill:"red",shape:"dot",text:"Bad PV"});
       }
       // if NaN vaues have been entered for params or something drastic has gone wrong
       // then set power to manual value
       if (isNaN(power)) {
-        power = node.manual_op;
+        power = manualOutput();
       }
       if (power < 0.0) {
         power = 0.0;
@@ -264,6 +310,7 @@ module.exports = function(RED) {
         power = 1.0;
       }
       node.last_power = power;
+      node.last_output = power;
       ans =  {payload: power, pv: node.pv, setpoint: node.setpoint, proportional: proportional, integral: node.integral, 
         derivative: node.derivative, smoothed_value: node.smoothed_value}
       return ans;

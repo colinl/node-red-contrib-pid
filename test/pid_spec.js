@@ -407,4 +407,93 @@ describe('PID node', function () {
       loop.pid.manual_op.should.equal(0.4);
     });
   });
+
+  describe('bumpless auto/manual transfer', function () {
+
+    // With setpoint 20 and pb 6 a pv of 20.6 gives an output of 0.4 in auto
+    const bumpless = { bumpless: true, manual_op: 0.1 };
+
+    async function output(loop, value, extra) {
+      advance(1);
+      return (await sample(loop, value, extra)).payload;
+    }
+
+    // change mode by topic, only a change to manual produces output
+    async function toManual(loop, topic = 'auto') {
+      return (await sample(loop, 0, { topic: topic })).payload;
+    }
+
+    ['auto', 'enable'].forEach(function (name) {
+      it('holds the output on change to manual by topic ' + name, async function () {
+        const loop = await loadLoop(bumpless);
+        const before = await output(loop, 20.6);
+        (await toManual(loop, name)).should.equal(before);
+        (await output(loop, 25)).should.equal(before);
+      });
+
+      it('holds the output on change to manual by msg.' + name, async function () {
+        const loop = await loadLoop(bumpless);
+        const before = await output(loop, 20.6);
+        (await output(loop, 25, { [name]: false })).should.equal(before);
+      });
+
+      it('does not change the output on change to auto by msg.' + name, async function () {
+        const loop = await loadLoop(Object.assign({ auto: 0, td: '10' }, bumpless));
+        await output(loop, 20.4);
+        const out = await output(loop, 20.6, { [name]: true });
+        out.should.be.approximately(0.1, 0.001);
+      });
+
+      it('does not change the output on change to auto by topic ' + name, async function () {
+        const loop = await loadLoop(Object.assign({ auto: 0 }, bumpless));
+        await output(loop, 20.6);
+        await setParam(loop, name, 1);
+        (await output(loop, 20.6)).should.be.approximately(0.1, 0.001);
+      });
+    });
+
+    [undefined, false].forEach(function (setting) {
+      it('is not applied when bumpless is ' + setting, async function () {
+        const loop = await loadLoop({ bumpless: setting, manual_op: 0.1 });
+        const before = await output(loop, 20.6);
+        (await toManual(loop)).should.equal(0.1);
+        await setParam(loop, 'auto', 1);
+        (await output(loop, 20.6)).should.be.approximately(before, 0.001);
+      });
+    });
+
+    it('uses a manual_op sent while the output is held', async function () {
+      const loop = await loadLoop(bumpless);
+      await output(loop, 20.6);
+      await toManual(loop);
+      await setParam(loop, 'manual_op', 0.7);
+      (await output(loop, 20.6)).should.equal(0.7);
+      await setParam(loop, 'auto', 1);
+      (await output(loop, 20.6)).should.be.approximately(0.7, 0.001);
+    });
+
+    it('uses a manual_op sent with the change to manual', async function () {
+      const loop = await loadLoop(bumpless);
+      await output(loop, 20.6);
+      (await output(loop, 20.6, { auto: 0, manual_op: 0.8 })).should.equal(0.8);
+    });
+
+    it('uses an integral sent with the change to auto', async function () {
+      const loop = await loadLoop(Object.assign({ auto: 0 }, bumpless));
+      await output(loop, 20);
+      (await output(loop, 20, { auto: 1, integral: 0 })).should.be.approximately(0.5, 0.001);
+    });
+
+    it('limits the integral to half the proportional band', async function () {
+      const loop = await loadLoop(Object.assign({ auto: 0 }, bumpless));
+      await output(loop, 10);
+      (await output(loop, 10, { auto: 1 })).should.equal(1);
+      loop.pid.integral.should.equal(3);
+    });
+
+    it('uses manual_op if there has been no output yet', async function () {
+      const loop = await loadLoop(bumpless);
+      (await toManual(loop)).should.equal(0.1);
+    });
+  });
 });
