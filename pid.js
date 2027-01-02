@@ -77,6 +77,8 @@ module.exports = function(RED) {
       return;
     }
     node.auto = mode;
+    // clear any status left over from a previous deployment
+    node.status({});
 
     // Parameters that can be set by msg.<name> or by msg.topic.  They are
     // applied in this order, so integral is clamped using any new prop_band.
