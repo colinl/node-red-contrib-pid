@@ -532,6 +532,14 @@ describe('PID node editor validation', function () {
     defaults.manual_op.validate.call({ disabled_op: 2 }, undefined).should.be.false();
   });
 
+  it('accepts environment variables held in the legacy names', function () {
+    ['${X}', '$(X)'].forEach(function (value) {
+      defaults.auto.validate.call({ enable: value }, undefined).should.be.true(value);
+      defaults.manual_op.validate.call({ disabled_op: value }, undefined).should.be.true(value);
+    });
+    defaults.manual_op.validate.call({ disabled_op: '${X} 1' }, undefined).should.be.false();
+  });
+
   it('accepts the default values', function () {
     Object.values(defaults).filter((d) => d.validate)
       .forEach((d) => d.validate.call({}, d.value).should.be.true(String(d.value)));
