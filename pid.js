@@ -20,9 +20,15 @@ module.exports = function(RED) {
   function PID(config) {
     RED.nodes.createNode(this,config);
     let node = this;
+
+    // Identifies the subflow instance, or returns '' if not in a subflow
+    function subflowInfo() {
+      const env = (name) => RED.util.evaluateNodeProperty(name, 'env', node);
+      const id = env('NR_SUBFLOW_ID');
+      return id ? ` (subflow instance '${env('NR_SUBFLOW_NAME') || 'unnamed'}', id ${id})` : '';
+    }
+
     node.setpoint = Number(config.setpoint);
-    // flows saved by earlier versions have config.enable rather than config.auto
-    node.auto = Number(config.auto !== undefined ? config.auto : config.enable);
     node.prop_band = Number(config.pb);
     node.t_integral = Number(config.ti);
     node.t_derivative = Number(config.td);
@@ -32,16 +38,45 @@ module.exports = function(RED) {
     node.max_interval = Number(config.max_interval);
     // config.disabled_op is the legacy name
     node.manual_op = Number(config.manual_op !== undefined ? config.manual_op : config.disabled_op);
-    // sanitise manual output as this is used when all else fails
-    if (isNaN(node.manual_op)) {
-        node.manual_op = 0;
-    }
     
     // bumpless auto/manual transfer, not present in flows saved by earlier versions
     node.bumpless = Boolean(config.bumpless);
     node.manual_hold = undefined;     // output held in manual following a bumpless transfer
     node.transfer_pending = false;    // integral to be adjusted following a change to auto
     node.last_output = undefined;     // the last power value sent
+
+    // Check the configured values, which may have come from environment variables
+    // or a hand edited flow, and so not have been validated by the editor
+    const atLeastZero = (value) => value >= 0;
+    const zeroToOne = (value) => value >= 0 && value <= 1;
+    const configChecks = [
+      ['Setpoint', config.setpoint, () => true],
+      ['Proportional Band', config.pb, atLeastZero],
+      ['Integral Time', config.ti, atLeastZero],
+      ['Derivative Time', config.td, atLeastZero],
+      ['Initial Integral', config.integral_default, zeroToOne],
+      ['Derivative Smooth Factor', config.smooth_factor, atLeastZero],
+      ['Max Sample Interval', config.max_interval, (value) => value > 0],
+      ['Manual Output Power', config.manual_op !== undefined ? config.manual_op : config.disabled_op, zeroToOne]
+    ];
+    const invalid = configChecks
+      .filter(([, value, inRange]) => {
+        const number = parseNumber(value);
+        return Number.isNaN(number) || !inRange(number);
+      })
+      .map(([label]) => label);
+    // the mode also accepts true/false, as may be supplied by an environment variable
+    const mode = parseBoolean(config.auto !== undefined ? config.auto : config.enable);
+    if (Number.isNaN(mode)) {
+      invalid.push('Mode');
+    }
+    if (invalid.length > 0) {
+      // do not run with an invalid configuration, no output is sent
+      node.error(`Invalid configuration: ${invalid.join(', ')}${subflowInfo()}`);
+      node.status({fill:'red', shape:'dot', text:'Invalid configuration'});
+      return;
+    }
+    node.auto = mode;
 
     // Parameters that can be set by msg.<name> or by msg.topic.  They are
     // applied in this order, so integral is clamped using any new prop_band.
@@ -71,7 +106,7 @@ module.exports = function(RED) {
         // anything else is assumed to be a process value
         node.pv = parseNumber(msg.payload);   // this may give NaN which is handled in runControlLoop
         if (Number.isNaN(node.pv)) {
-          node.warn('Invalid process value passed in. Output set to manual value');
+          node.warn(`Invalid process value passed in. Output set to manual value${subflowInfo()}`);
         }
         newMsg = runControlLoop();
       } else if (msg.topic === 'auto' || msg.topic === 'enable') {   // 'enable' is the legacy name
@@ -154,7 +189,7 @@ module.exports = function(RED) {
       const isMode = name === 'auto' || name === 'enable';
       const parsed = isMode ? parseBoolean(value) : parseNumber(value);
       if (Number.isNaN(parsed) || (RANGES.hasOwnProperty(name) && !RANGES[name](parsed))) {
-        node.warn(`Invalid ${name} value passed in. Value ignored`);
+        node.warn(`Invalid ${name} value passed in. Value ignored${subflowInfo()}`);
       } else if (name === 'integral') {
         setIntegral(parsed);
         node.received_integral = true;

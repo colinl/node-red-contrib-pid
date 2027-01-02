@@ -496,6 +496,47 @@ describe('PID node', function () {
       (await toManual(loop)).should.equal(0.1);
     });
   });
+
+  describe('checking the configuration at startup', function () {
+
+    function errors() {
+      return helper.log().args.map((args) => args[0])
+        .filter((event) => event.type === 'PID' && event.level === helper._log.ERROR)
+        .map((event) => event.msg);
+    }
+
+    const cases = [
+      ['setpoint', 'abc', 'Setpoint'],
+      ['setpoint', '${SP}', 'Setpoint'],
+      ['pb', -1, 'Proportional Band'],
+      ['ti', '', 'Integral Time'],
+      ['td', -1, 'Derivative Time'],
+      ['integral_default', 1.1, 'Initial Integral'],
+      ['smooth_factor', -1, 'Derivative Smooth Factor'],
+      ['max_interval', 0, 'Max Sample Interval'],
+      ['manual_op', 2, 'Manual Output Power'],
+      ['auto', 2, 'Mode']
+    ];
+
+    cases.forEach(function ([name, value, label]) {
+      it('does not run when ' + name + ' is ' + JSON.stringify(value), async function () {
+        const loop = await loadLoop({ [name]: value });
+        errors().should.eql(['Invalid configuration: ' + label]);
+        loop.pid.listenerCount('input').should.equal(0);
+      });
+    });
+
+    it('checks the legacy names', async function () {
+      await loadLoop({ auto: undefined, enable: 'x', manual_op: undefined, disabled_op: 2 });
+      errors().should.eql(['Invalid configuration: Manual Output Power, Mode']);
+    });
+
+    it('accepts true and false for the mode', async function () {
+      const loop = await loadLoop({ auto: 'false' });
+      errors().should.be.empty();
+      loop.pid.auto.should.equal(0);
+    });
+  });
 });
 
 describe('PID node editor validation', function () {
